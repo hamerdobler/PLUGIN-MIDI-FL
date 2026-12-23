@@ -10,7 +10,7 @@ FetchContent_MakeAvailable(JUCE)
 
 # IS_SYNTH + Instrument: hace que FL Studio lo cargue en el Channel Rack
 juce_add_plugin(SacaNotas
-    PRODUCT_NAME "SacaNotas"
+    PRODUCT_NAME "MIDI Extractor"
     COMPANY_NAME "Felipe"
     PLUGIN_MANUFACTURER_CODE Feli
     PLUGIN_CODE Sano
@@ -33,4 +33,4 @@ target_link_libraries(SacaNotas PRIVATE Modelo juce::juce_audio_utils
     PUBLIC juce::juce_recommended_config_flags)
 
 add_custom_command(TARGET SacaNotas_VST3 POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy
-    ${ort_SOURCE_DIR}/lib/onnxruntime.dll $<TARGET_FILE_DIR:SacaNotas_VST3>)
+    ${ort_SOURCE_DIR}/lib/onnxruntime.dll $<TARGET_FILE_DIR:SacaNotas_VST3> VERBATIM)

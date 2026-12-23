@@ -10,9 +10,12 @@ public:
     std::vector<Note> notes;      // quedan aunque cierres la ventana
     double bpm = 120.0;
     juce::String name, key;
+    std::vector<float> audio;
+    float sens = 0.6f;
+    bool snap = true;
     Processor() : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)) {}
 
-    const juce::String getName() const override { return "SacaNotas"; }
+    const juce::String getName() const override { return "MIDI Extractor"; }
     void prepareToPlay (double, int) override {}
     void releaseResources() override {}
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
@@ -50,8 +53,34 @@ public:
         twice.onClick = [this] { proc.bpm *= 2.0; showResult(); };
         addAndMakeVisible (half);
         addAndMakeVisible (twice);
+        bpmBox.setEditable (true);
+        bpmBox.setJustificationType (juce::Justification::centred);
+        bpmBox.setColour (juce::Label::outlineColourId, juce::Colours::grey);
+        bpmBox.onTextChange = [this]
+        {
+            const double v = bpmBox.getText().replaceCharacter (',', '.').getDoubleValue();
+            if (v >= 30.0 && v <= 300.0) proc.bpm = v;
+            showResult();
+        };
+        snap.setToggleState (proc.snap, juce::dontSendNotification);
+        snap.onClick = [this] { proc.snap = snap.getToggleState(); };
+        sens.setRange (0.0, 1.0, 0.05);
+        sens.setValue (proc.sens, juce::dontSendNotification);
+        sens.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        sens.onDragEnd = [this]
+        {
+            proc.sens = (float) sens.getValue();
+            if (proc.audio.empty()) return;
+            try { detect(); showResult(); }
+            catch (const std::exception& e) { info.setText (e.what(), juce::dontSendNotification); }
+        };
+        sensText.setText ("Mas notas ->", juce::dontSendNotification);
+        addAndMakeVisible (bpmBox);
+        addAndMakeVisible (snap);
+        addAndMakeVisible (sens);
+        addAndMakeVisible (sensText);
         if (! proc.notes.empty()) showResult();
-        setSize (420, 260);
+        setSize (420, 330);
     }
 
     void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff1e1e24)); }
@@ -64,6 +93,12 @@ public:
         auto row = area.removeFromBottom (36).withSizeKeepingCentre (200, 28);
         half.setBounds (row.removeFromLeft (95));
         twice.setBounds (row.removeFromRight (95));
+        auto line = area.removeFromBottom (30);
+        sensText.setBounds (line.removeFromLeft (100));
+        sens.setBounds (line);
+        line = area.removeFromBottom (30);
+        bpmBox.setBounds (line.removeFromLeft (90).reduced (0, 3));
+        snap.setBounds (line.removeFromRight (170));
         info.setBounds (area);
     }
 
@@ -83,6 +118,7 @@ private:
                 reader.reset (formats.createReaderFor (file));
 
             proc.notes.clear();
+            proc.audio.clear();
             juce::String text ("No se pudo abrir. Usa un mp3 o wav.");
             if (reader != nullptr && reader->sampleRate > 0 && reader->lengthInSamples > 0)
             {
@@ -122,6 +158,13 @@ private:
         resampler.prepareToPlay (outLength, 22050.0);
         resampler.getNextAudioBlock (juce::AudioSourceChannelInfo (out));
 
+        proc.audio.assign (out.getReadPointer (0), out.getReadPointer (0) + outLength);
+        detect();
+        proc.bpm = detectBpm (proc.audio);
+    }
+
+    void detect()
+    {
         // Carga onnxruntime.dll desde la carpeta del plugin (Windows trae una vieja)
         static juce::DynamicLibrary library;
         if (library.getNativeHandle() == nullptr)
@@ -136,16 +179,15 @@ private:
             Ort::InitApi (getBase()->GetApi (ORT_API_VERSION));
         }
 
-        static Ort::Env env (ORT_LOGGING_LEVEL_WARNING, "SacaNotas");
+        static Ort::Env env (ORT_LOGGING_LEVEL_WARNING, "MidiExtractor");
         Ort::Session session (env, BinaryData::nmp_onnx, (size_t) BinaryData::nmp_onnxSize, Ort::SessionOptions());
-        const std::vector<float> audio (out.getReadPointer (0), out.getReadPointer (0) + outLength);
-        proc.notes = detectNotes (session, audio);
-        proc.bpm = detectBpm (audio);
+        proc.notes = detectNotes (session, proc.audio, proc.sens);
         proc.key = detectKey (proc.notes);
     }
 
     void showResult()
     {
+        bpmBox.setText (juce::String (proc.bpm, 1), juce::dontSendNotification);
         if (proc.notes.empty()) { info.setText ("No se detectaron notas", juce::dontSendNotification); return; }
         info.setText (proc.name + "\nBPM: " + juce::String (proc.bpm, 1) + "   Tonalidad: " + proc.key
                       + "\n" + juce::String ((int) proc.notes.size()) + " notas", juce::dontSendNotification);
@@ -159,12 +201,14 @@ private:
             return;
         }
         const double ticksPerSecond = proc.bpm / 60.0 * 960.0;
+        // 960 ticks = 1 tiempo; 240 = un cuadradito (1/16)
+        auto grid = [this] (double t) { return proc.snap ? std::round (t / 240.0) * 240.0 : t; };
         juce::MidiMessageSequence seq;
         for (const auto& n : proc.notes)
         {
             const auto velocity = (juce::uint8) juce::jlimit (1, 127, (int) (n.level * 127.0f));
-            seq.addEvent (juce::MidiMessage::noteOn (1, n.pitch, velocity), n.start * ticksPerSecond);
-            seq.addEvent (juce::MidiMessage::noteOff (1, n.pitch), n.end * ticksPerSecond);
+            seq.addEvent (juce::MidiMessage::noteOn (1, n.pitch, velocity), grid (n.start * ticksPerSecond));
+            seq.addEvent (juce::MidiMessage::noteOff (1, n.pitch), juce::jmax (grid (n.end * ticksPerSecond), grid (n.start * ticksPerSecond) + (proc.snap ? 240.0 : 1.0)));
         }
         seq.sort();
         seq.updateMatchedPairs();
@@ -182,7 +226,9 @@ private:
 
     juce::AudioFormatManager formats;
     juce::TextButton open { "Abrir audio" }, copy { "Copiar notas" };
-    juce::Label info;
+    juce::Label info, bpmBox, sensText;
+    juce::Slider sens;
+    juce::ToggleButton snap { "Ajustar a la grilla" };
     juce::TextButton half { "BPM /2" }, twice { "BPM x2" };
     std::unique_ptr<juce::FileChooser> chooser;
 };
