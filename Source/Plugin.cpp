@@ -13,6 +13,8 @@ public:
     std::vector<float> audio;
     float sens = 0.5f;
     bool snap = true;
+    bool onlyKey = true;
+    bool join = false;
     Processor() : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)) {}
 
     const juce::String getName() const override { return "MIDI Extractor"; }
@@ -102,9 +104,15 @@ public:
         high.setText ("ALTA", juce::dontSendNotification);
         addAndMakeVisible (bpmBox);
         addAndMakeVisible (snap);
+        onlyKey.setToggleState (proc.onlyKey, juce::dontSendNotification);
+        onlyKey.onClick = [this] { proc.onlyKey = onlyKey.getToggleState(); if (! proc.notes.empty()) showResult(); };
+        addAndMakeVisible (onlyKey);
+        join.setToggleState (proc.join, juce::dontSendNotification);
+        join.onClick = [this] { proc.join = join.getToggleState(); };
+        addAndMakeVisible (join);
         addAndMakeVisible (sens);
         if (! proc.notes.empty()) showResult();
-        setSize (440, 420);
+        setSize (440, 450);
     }
 
     ~Editor() override { setLookAndFeel (nullptr); }
@@ -145,6 +153,9 @@ public:
         high.setBounds (line.removeFromRight (50));
         sens.setBounds (line);
         mid.setBounds (area.removeFromBottom (18));
+        auto options = area.removeFromBottom (26);
+        onlyKey.setBounds (options.removeFromRight (170));
+        join.setBounds (options.removeFromLeft (200));
         line = area.removeFromBottom (30);
         bpmBox.setBounds (line.removeFromLeft (90).reduced (0, 3));
         snap.setBounds (line.removeFromRight (170));
@@ -233,7 +244,11 @@ private:
         static Ort::Env env (ORT_LOGGING_LEVEL_WARNING, "MidiExtractor");
         Ort::Session session (env, BinaryData::nmp_onnx, (size_t) BinaryData::nmp_onnxSize, Ort::SessionOptions());
         proc.notes = detectNotes (session, proc.audio, proc.sens);
-        proc.key = detectKey (proc.notes);
+        proc.key = detectKey (proc.notes);      // primero la tonalidad
+        proc.notes = removeGhosts (proc.notes);
+        proc.notes.erase (std::remove_if (proc.notes.begin(), proc.notes.end(),
+                          [] (const Note& n) { return n.level < 0.25f; }), proc.notes.end());
+        proc.key = refineKey (proc.key.toStdString(), proc.notes);
     }
 
     void showResult()
@@ -241,8 +256,11 @@ private:
         bpmBox.setText (juce::String (proc.bpm, 1), juce::dontSendNotification);
         if (proc.notes.empty()) { info.setText ("No se detectaron notas", juce::dontSendNotification); return; }
         info.setText (proc.name + "\nBPM: " + juce::String (proc.bpm, 1) + "   Tonalidad: " + proc.key
-                      + "\n" + juce::String ((int) proc.notes.size()) + " notas", juce::dontSendNotification);
+                      + "\n" + juce::String ((int) std::count_if (proc.notes.begin(), proc.notes.end(),
+                          [this] (const Note& n) { return keep (n); })) + " notas", juce::dontSendNotification);
     }
+
+    bool keep (const Note& n) const { return ! proc.onlyKey || inKey (n.pitch, proc.key.toStdString()); }
 
     void copyNotes()
     {
@@ -255,8 +273,9 @@ private:
         // 960 ticks = 1 tiempo; 240 = un cuadradito (1/16)
         auto grid = [this] (double t) { return proc.snap ? std::round (t / 240.0) * 240.0 : t; };
         juce::MidiMessageSequence seq;
-        for (const auto& n : proc.notes)
+        for (const auto& n : proc.join ? joinRepeats (proc.notes) : proc.notes)
         {
+            if (! keep (n)) continue;
             const auto velocity = (juce::uint8) 100;   // todas iguales
             seq.addEvent (juce::MidiMessage::noteOn (1, n.pitch, velocity), grid (n.start * ticksPerSecond));
             seq.addEvent (juce::MidiMessage::noteOff (1, n.pitch), juce::jmax (grid (n.end * ticksPerSecond), grid (n.start * ticksPerSecond) + (proc.snap ? 240.0 : 1.0)));
@@ -279,7 +298,7 @@ private:
     juce::TextButton open { "Abrir audio" }, copy { "Copiar notas" };
     juce::Label info, bpmBox, sensText;
     juce::Slider sens;
-    juce::ToggleButton snap { "Ajustar a la grilla" };
+    juce::ToggleButton snap { "Ajustar a la grilla" }, onlyKey { "Solo notas de la key" }, join { "Unir notas repetidas" };
     juce::TextButton half { "BPM /2" }, twice { "BPM x2" };
     std::unique_ptr<juce::FileChooser> chooser;
 };

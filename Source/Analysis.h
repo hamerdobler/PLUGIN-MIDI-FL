@@ -75,3 +75,67 @@ inline std::string detectKey (const std::vector<Note>& notes)
     }
     return key;
 }
+
+// Saca "fantasmas": armonicos (octava, quinta, etc.) mas debiles que la nota grave
+inline std::vector<Note> removeGhosts (const std::vector<Note>& notes)
+{
+    std::vector<Note> clean;
+    for (const auto& n : notes)
+    {
+        bool ghost = false;
+        for (const auto& low : notes)
+        {
+            const int d = n.pitch - low.pitch;
+            const double overlap = std::min (n.end, low.end) - std::max (n.start, low.start);
+            if ((d == 12 || d == 19 || d == 24 || d == 28 || d == 31 || d == 36)
+                && overlap > 0.6 * (n.end - n.start) && n.level < low.level * 0.9f)
+                ghost = true;
+        }
+        if (! ghost) clean.push_back (n);
+    }
+    return clean;
+}
+
+// true si la nota pertenece a la escala de la tonalidad ("C mayor", "A menor"...)
+inline bool inKey (int pitch, const std::string& key)
+{
+    const char* names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    for (int root = 0; root < 12; ++root)
+        if (key.rfind (std::string (names[root]) + " ", 0) == 0)
+        {
+            const int step = (pitch - root + 120) % 12;
+            const int scale = key.find ("menor") != std::string::npos ? 0x5AD : 0xAB5;
+            return (scale >> step) & 1;
+        }
+    return true;
+}
+
+// Une repeticiones pegadas de la misma nota (efecto "stutter") en una nota larga
+inline std::vector<Note> joinRepeats (std::vector<Note> notes)
+{
+    std::sort (notes.begin(), notes.end(), [] (const Note& a, const Note& b)
+    { return a.pitch != b.pitch ? a.pitch < b.pitch : a.start < b.start; });
+    std::vector<Note> out;
+    for (const auto& n : notes)
+        if (! out.empty() && out.back().pitch == n.pitch && n.start - out.back().end < 0.08)
+            out.back().end = std::max (out.back().end, n.end);
+        else
+            out.push_back (n);
+    return out;
+}
+
+// Si la nota grave del comienzo es la tonica del relativo, usa esa (G mayor -> E menor)
+inline std::string refineKey (std::string key, const std::vector<Note>& notes)
+{
+    const char* names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    int bass = 128;
+    for (const auto& n : notes) if (n.start < 0.25) bass = std::min (bass, n.pitch);
+    for (int root = 0; root < 12; ++root)
+    {
+        if (key == std::string (names[root]) + " mayor" && bass % 12 == (root + 9) % 12)
+            return std::string (names[(root + 9) % 12]) + " menor";
+        if (key == std::string (names[root]) + " menor" && bass % 12 == (root + 3) % 12)
+            return std::string (names[(root + 3) % 12]) + " mayor";
+    }
+    return key;
+}
