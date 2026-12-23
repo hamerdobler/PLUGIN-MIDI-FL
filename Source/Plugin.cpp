@@ -11,7 +11,7 @@ public:
     double bpm = 120.0;
     juce::String name, key;
     std::vector<float> audio;
-    float sens = 0.6f;
+    float sens = 0.5f;
     bool snap = true;
     Processor() : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)) {}
 
@@ -41,6 +41,28 @@ class Editor : public juce::AudioProcessorEditor
 public:
     explicit Editor (Processor& p) : AudioProcessorEditor (p), proc (p)
     {
+        juce::LookAndFeel::getDefaultLookAndFeel().setDefaultSansSerifTypefaceName ("Segoe UI");
+        const juce::Colour black (0xff000000), turquoise (0xff1fd1c1);
+        look.setColour (juce::TextButton::buttonColourId, black);
+        look.setColour (juce::TextButton::textColourOffId, turquoise);
+        look.setColour (juce::ComboBox::outlineColourId, turquoise);
+        look.setColour (juce::Label::textColourId, turquoise);
+        look.setColour (juce::Label::textWhenEditingColourId, turquoise);
+        look.setColour (juce::TextEditor::textColourId, turquoise);
+        look.setColour (juce::TextEditor::backgroundColourId, black);
+        look.setColour (juce::ToggleButton::textColourId, turquoise);
+        look.setColour (juce::ToggleButton::tickColourId, turquoise);
+        look.setColour (juce::ToggleButton::tickDisabledColourId, turquoise);
+        look.setColour (juce::Slider::trackColourId, turquoise);
+        look.setColour (juce::Slider::backgroundColourId, turquoise.darker (0.8f));
+        look.setColour (juce::Slider::thumbColourId, turquoise);
+        setLookAndFeel (&look);
+        for (auto* l : { &low, &mid, &high, &sensText })
+        {
+            l->setJustificationType (juce::Justification::centred);
+            l->setFont (juce::FontOptions ("Segoe UI", 13.0f, juce::Font::bold));
+            addAndMakeVisible (l);
+        }
         formats.registerBasicFormats();   // incluye wav y mp3
         info.setText ("Elegi un archivo mp3 o wav", juce::dontSendNotification);
         info.setJustificationType (juce::Justification::centred);
@@ -55,7 +77,7 @@ public:
         addAndMakeVisible (twice);
         bpmBox.setEditable (true);
         bpmBox.setJustificationType (juce::Justification::centred);
-        bpmBox.setColour (juce::Label::outlineColourId, juce::Colours::grey);
+        bpmBox.setColour (juce::Label::outlineColourId, juce::Colour (0xff1fd1c1));
         bpmBox.onTextChange = [this]
         {
             const double v = bpmBox.getText().replaceCharacter (',', '.').getDoubleValue();
@@ -74,28 +96,55 @@ public:
             try { detect(); showResult(); }
             catch (const std::exception& e) { info.setText (e.what(), juce::dontSendNotification); }
         };
-        sensText.setText ("Mas notas ->", juce::dontSendNotification);
+        sensText.setText ("SENSIBILIDAD", juce::dontSendNotification);
+        low.setText ("BAJA", juce::dontSendNotification);
+        mid.setText ("MEDIA", juce::dontSendNotification);
+        high.setText ("ALTA", juce::dontSendNotification);
         addAndMakeVisible (bpmBox);
         addAndMakeVisible (snap);
         addAndMakeVisible (sens);
-        addAndMakeVisible (sensText);
         if (! proc.notes.empty()) showResult();
-        setSize (420, 330);
+        setSize (440, 420);
     }
 
-    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff1e1e24)); }
+    ~Editor() override { setLookAndFeel (nullptr); }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colours::black);
+        const juce::Colour neon (0xff00f0ff);
+        const juce::Rectangle<int> title (getWidth() - 240, 10, 220, 34);
+        g.setFont (juce::FontOptions ("Segoe UI", 24.0f, juce::Font::bold));
+        g.setColour (neon.withAlpha (0.18f));   // brillo neon
+        for (int dx = -2; dx <= 2; ++dx)
+            for (int dy = -2; dy <= 2; ++dy)
+                g.drawText ("MIDI Extractor", title.translated (dx, dy), juce::Justification::centredRight);
+        g.setColour (neon);
+        g.drawText ("MIDI Extractor", title, juce::Justification::centredRight);
+    }
+
+    void paintOverChildren (juce::Graphics& g) override   // punto del medio
+    {
+        const auto c = sens.getBounds().getCentre().toFloat();
+        g.setColour (juce::Colours::white);
+        g.fillEllipse (c.x - 3.0f, c.y - 3.0f, 6.0f, 6.0f);
+    }
 
     void resized() override
     {
         auto area = getLocalBounds().reduced (20);
+        area.removeFromTop (36);   // lugar para el titulo
         open.setBounds (area.removeFromTop (40));
         copy.setBounds (area.removeFromBottom (40));
         auto row = area.removeFromBottom (36).withSizeKeepingCentre (200, 28);
         half.setBounds (row.removeFromLeft (95));
         twice.setBounds (row.removeFromRight (95));
-        auto line = area.removeFromBottom (30);
-        sensText.setBounds (line.removeFromLeft (100));
+        sensText.setBounds (area.removeFromBottom (20));
+        auto line = area.removeFromBottom (26);
+        low.setBounds (line.removeFromLeft (50));
+        high.setBounds (line.removeFromRight (50));
         sens.setBounds (line);
+        mid.setBounds (area.removeFromBottom (18));
         line = area.removeFromBottom (30);
         bpmBox.setBounds (line.removeFromLeft (90).reduced (0, 3));
         snap.setBounds (line.removeFromRight (170));
@@ -103,6 +152,8 @@ public:
     }
 
 private:
+    juce::LookAndFeel_V4 look;
+    juce::Label low, mid, high;
     Processor& proc;
     void chooseFile()
     {
