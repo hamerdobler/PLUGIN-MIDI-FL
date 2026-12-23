@@ -1,10 +1,42 @@
 #include <juce_audio_utils/juce_audio_utils.h>
+#include <BinaryData.h>
+#define ORT_API_MANUAL_INIT
+#include "Analysis.h"
 #include "MidiClipboard.h"
+
+class Processor : public juce::AudioProcessor
+{
+public:
+    std::vector<Note> notes;      // quedan aunque cierres la ventana
+    double bpm = 120.0;
+    juce::String name, key;
+    Processor() : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)) {}
+
+    const juce::String getName() const override { return "SacaNotas"; }
+    void prepareToPlay (double, int) override {}
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
+    {
+        buffer.clear();
+    }
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+};
 
 class Editor : public juce::AudioProcessorEditor
 {
 public:
-    explicit Editor (juce::AudioProcessor& p) : AudioProcessorEditor (p)
+    explicit Editor (Processor& p) : AudioProcessorEditor (p), proc (p)
     {
         formats.registerBasicFormats();   // incluye wav y mp3
         info.setText ("Elegi un archivo mp3 o wav", juce::dontSendNotification);
@@ -14,7 +46,12 @@ public:
         addAndMakeVisible (open);
         addAndMakeVisible (copy);
         addAndMakeVisible (info);
-        setSize (420, 220);
+        half.onClick = [this] { proc.bpm /= 2.0; showResult(); };
+        twice.onClick = [this] { proc.bpm *= 2.0; showResult(); };
+        addAndMakeVisible (half);
+        addAndMakeVisible (twice);
+        if (! proc.notes.empty()) showResult();
+        setSize (420, 260);
     }
 
     void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff1e1e24)); }
@@ -24,10 +61,14 @@ public:
         auto area = getLocalBounds().reduced (20);
         open.setBounds (area.removeFromTop (40));
         copy.setBounds (area.removeFromBottom (40));
+        auto row = area.removeFromBottom (36).withSizeKeepingCentre (200, 28);
+        half.setBounds (row.removeFromLeft (95));
+        twice.setBounds (row.removeFromRight (95));
         info.setBounds (area);
     }
 
 private:
+    Processor& proc;
     void chooseFile()
     {
         chooser = std::make_unique<juce::FileChooser> ("Elegir audio", juce::File(), "*.mp3;*.wav");
@@ -41,64 +82,111 @@ private:
             if (file.hasFileExtension ("mp3;wav"))
                 reader.reset (formats.createReaderFor (file));
 
+            proc.notes.clear();
             juce::String text ("No se pudo abrir. Usa un mp3 o wav.");
-            if (reader != nullptr && reader->sampleRate > 0)
-                text = file.getFileName() + "\nDuracion: "
-                       + juce::String (reader->lengthInSamples / reader->sampleRate, 1) + " segundos";
+            if (reader != nullptr && reader->sampleRate > 0 && reader->lengthInSamples > 0)
+            {
+                if (reader->lengthInSamples / reader->sampleRate > 120.0)
+                    text = "El audio es muy largo (maximo 2 minutos)";
+                else
+                    try
+                    {
+                        analyse (*reader);
+                        proc.name = file.getFileName();
+                        showResult();
+                        return;
+                    }
+                    catch (const std::exception& e) { text = juce::String ("Error: ") + e.what(); }
+            }
             info.setText (text, juce::dontSendNotification);
         });
     }
 
-    // PRUEBA: por ahora copia un acorde de Do mayor. En el paso 2 van las notas del audio.
+    void analyse (juce::AudioFormatReader& reader)
+    {
+        const int length = (int) reader.lengthInSamples;
+        juce::AudioBuffer<float> source ((int) juce::jmax (1u, reader.numChannels), length);
+        reader.read (&source, 0, length, 0, true, true);
+        for (int ch = 1; ch < source.getNumChannels(); ++ch)
+            source.addFrom (0, 0, source, ch, 0, length);
+        source.applyGain (0, 0, length, 1.0f / (float) source.getNumChannels());
+
+        float* mono[] = { source.getWritePointer (0) };
+        juce::AudioBuffer<float> monoBuffer (mono, 1, length);
+        juce::MemoryAudioSource memory (monoBuffer, false);
+        juce::ResamplingAudioSource resampler (&memory, false, 1);
+        const double ratio = reader.sampleRate / 22050.0;
+        resampler.setResamplingRatio (ratio);
+        const int outLength = (int) (length / ratio);
+        juce::AudioBuffer<float> out (1, outLength);
+        resampler.prepareToPlay (outLength, 22050.0);
+        resampler.getNextAudioBlock (juce::AudioSourceChannelInfo (out));
+
+        // Carga onnxruntime.dll desde la carpeta del plugin (Windows trae una vieja)
+        static juce::DynamicLibrary library;
+        if (library.getNativeHandle() == nullptr)
+        {
+            const auto dll = juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+                                 .getSiblingFile ("onnxruntime.dll");
+            if (! library.open (dll.getFullPathName()))
+                throw std::runtime_error ("falta onnxruntime.dll");
+            using GetBase = const OrtApiBase* (ORT_API_CALL*)();
+            auto getBase = reinterpret_cast<GetBase> (library.getFunction ("OrtGetApiBase"));
+            if (getBase == nullptr) throw std::runtime_error ("onnxruntime.dll invalida");
+            Ort::InitApi (getBase()->GetApi (ORT_API_VERSION));
+        }
+
+        static Ort::Env env (ORT_LOGGING_LEVEL_WARNING, "SacaNotas");
+        Ort::Session session (env, BinaryData::nmp_onnx, (size_t) BinaryData::nmp_onnxSize, Ort::SessionOptions());
+        const std::vector<float> audio (out.getReadPointer (0), out.getReadPointer (0) + outLength);
+        proc.notes = detectNotes (session, audio);
+        proc.bpm = detectBpm (audio);
+        proc.key = detectKey (proc.notes);
+    }
+
+    void showResult()
+    {
+        if (proc.notes.empty()) { info.setText ("No se detectaron notas", juce::dontSendNotification); return; }
+        info.setText (proc.name + "\nBPM: " + juce::String (proc.bpm, 1) + "   Tonalidad: " + proc.key
+                      + "\n" + juce::String ((int) proc.notes.size()) + " notas", juce::dontSendNotification);
+    }
+
     void copyNotes()
     {
-        juce::MidiMessageSequence seq;
-        for (int note : { 60, 64, 67 })
+        if (proc.notes.empty())
         {
-            seq.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), 0.0);
-            seq.addEvent (juce::MidiMessage::noteOff (1, note), 384.0);
+            info.setText ("Primero abri un audio", juce::dontSendNotification);
+            return;
         }
+        const double ticksPerSecond = proc.bpm / 60.0 * 960.0;
+        juce::MidiMessageSequence seq;
+        for (const auto& n : proc.notes)
+        {
+            const auto velocity = (juce::uint8) juce::jlimit (1, 127, (int) (n.level * 127.0f));
+            seq.addEvent (juce::MidiMessage::noteOn (1, n.pitch, velocity), n.start * ticksPerSecond);
+            seq.addEvent (juce::MidiMessage::noteOff (1, n.pitch), n.end * ticksPerSecond);
+        }
+        seq.sort();
         seq.updateMatchedPairs();
 
         juce::MidiFile midi;
-        midi.setTicksPerQuarterNote (96);
+        midi.setTicksPerQuarterNote (960);
         midi.addTrack (seq);
 
-        juce::MemoryOutputStream out;
-        const bool ok = midi.writeTo (out, 0)
-                        && copyMidiToClipboard (getWindowHandle(), out.getData(), out.getDataSize());
-
-        info.setText (ok ? "Copiado. En el piano roll: Shift+Ctrl+V"
-                         : "No se pudo copiar", juce::dontSendNotification);
+        juce::MemoryOutputStream stream;
+        const bool ok = midi.writeTo (stream, 0)
+                        && copyMidiToClipboard (getWindowHandle(), stream.getData(), stream.getDataSize());
+        info.setText (ok ? "Copiado. En el piano roll: Shift+Ctrl+V" : "No se pudo copiar",
+                      juce::dontSendNotification);
     }
 
     juce::AudioFormatManager formats;
-    juce::TextButton open { "Abrir audio" }, copy { "Copiar notas (prueba)" };
+    juce::TextButton open { "Abrir audio" }, copy { "Copiar notas" };
     juce::Label info;
+    juce::TextButton half { "BPM /2" }, twice { "BPM x2" };
     std::unique_ptr<juce::FileChooser> chooser;
 };
 
-class Processor : public juce::AudioProcessor
-{
-public:
-    Processor() : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)) {}
-
-    const juce::String getName() const override { return "SacaNotas"; }
-    void prepareToPlay (double, int) override {}
-    void releaseResources() override {}
-    void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override { buffer.clear(); }
-    juce::AudioProcessorEditor* createEditor() override { return new Editor (*this); }
-    bool hasEditor() const override { return true; }
-    bool acceptsMidi() const override { return true; }
-    bool producesMidi() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
-    void changeProgramName (int, const juce::String&) override {}
-    void getStateInformation (juce::MemoryBlock&) override {}
-    void setStateInformation (const void*, int) override {}
-};
+juce::AudioProcessorEditor* Processor::createEditor() { return new Editor (*this); }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new Processor(); }

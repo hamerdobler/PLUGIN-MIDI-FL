@@ -19,8 +19,18 @@ juce_add_plugin(SacaNotas
     NEEDS_MIDI_INPUT TRUE
     VST3_CATEGORIES Instrument)
 
+file(DOWNLOAD https://raw.githubusercontent.com/spotify/basic-pitch/main/basic_pitch/saved_models/icassp_2022/nmp.onnx
+     ${CMAKE_BINARY_DIR}/nmp.onnx TLS_VERIFY ON)
+juce_add_binary_data(Modelo SOURCES ${CMAKE_BINARY_DIR}/nmp.onnx)
+FetchContent_Declare(ort URL https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-win-x64-1.22.0.zip)
+FetchContent_MakeAvailable(ort)
+target_include_directories(SacaNotas PRIVATE ${ort_SOURCE_DIR}/include)
+
 target_sources(SacaNotas PRIVATE Source/Plugin.cpp)
 target_compile_definitions(SacaNotas PUBLIC
     JUCE_USE_MP3AUDIOFORMAT=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
-target_link_libraries(SacaNotas PRIVATE juce::juce_audio_utils
+target_link_libraries(SacaNotas PRIVATE Modelo juce::juce_audio_utils
     PUBLIC juce::juce_recommended_config_flags)
+
+add_custom_command(TARGET SacaNotas_VST3 POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy
+    ${ort_SOURCE_DIR}/lib/onnxruntime.dll $<TARGET_FILE_DIR:SacaNotas_VST3>)
