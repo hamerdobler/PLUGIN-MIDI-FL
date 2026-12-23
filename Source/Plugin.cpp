@@ -257,7 +257,7 @@ private:
         juce::MidiMessageSequence seq;
         for (const auto& n : proc.notes)
         {
-            const auto velocity = (juce::uint8) juce::jlimit (1, 127, (int) (n.level * 127.0f));
+            const auto velocity = (juce::uint8) 100;   // todas iguales
             seq.addEvent (juce::MidiMessage::noteOn (1, n.pitch, velocity), grid (n.start * ticksPerSecond));
             seq.addEvent (juce::MidiMessage::noteOff (1, n.pitch), juce::jmax (grid (n.end * ticksPerSecond), grid (n.start * ticksPerSecond) + (proc.snap ? 240.0 : 1.0)));
         }
